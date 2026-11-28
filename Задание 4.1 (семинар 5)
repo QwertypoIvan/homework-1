@@ -1,0 +1,116 @@
+#include <iostream>
+#include <string>
+#include <cmath>
+
+using namespace std;
+
+class Engine {
+private:
+    double thrust;
+    double fuelFlow;
+    double fuel;
+
+public:
+    Engine(double t, double ff, double f) : thrust(t), fuelFlow(ff), fuel(f) {
+        setlocale(LC_ALL, "Russian");
+        cout << "Двигатель создан. Тяга: " << thrust
+            << " Н, Расход: " << fuelFlow << " кг/с, Топливо: " << fuel << " кг\n";
+    }
+
+    double getThrust() {
+        if (fuel <= 0) {
+            return 0.0;
+        }
+        return thrust;
+    }
+    bool hasFuel() {
+        return fuel > 0;
+    }
+    void burn(double dt) {
+        if (hasFuel()) {
+            fuel -= fuelFlow * dt;
+            if (fuel < 0) {
+                fuel = 0;
+            }
+        }
+    }
+    double getFuel() const {
+        return fuel;
+    }
+};
+
+class Aerodynamics {
+private:
+    double dragCoefficient;
+    double airDensity;
+    double wingArea;
+
+public:
+    Aerodynamics(double Cd, double p, double S)
+        : dragCoefficient(Cd), airDensity(p), wingArea(S) {
+        cout << "Аэродинамические параметры заданы\n";
+    }
+    double computeDrag(double velocity) {
+        return 0.5 * dragCoefficient * airDensity * wingArea * (velocity * velocity);
+    }
+};
+class FlightSystem {
+private:
+    Engine engine;
+    Aerodynamics aero;
+    double altitude;
+    double velocity;
+    double mass;
+    double time;
+
+public:
+    FlightSystem(Engine eng, Aerodynamics aer, double m)
+        : engine(eng), aero(aer), mass(m), altitude(0.0), velocity(0.0), time(0.0) {
+        cout << "Система полета инициализирована. Начальная масса: " << mass << " кг\n\n";
+    }
+    void simulate(double dt, double totalTime) {
+        const double g = 9.81;
+        cout << "--- Начало симуляции полета ---\n";
+        while (time < totalTime) {
+            double T = engine.getThrust();
+            double D = aero.computeDrag(velocity);
+            double a = (T - D) / mass - g;
+            velocity += a * dt;
+            altitude += velocity * dt;
+            if (altitude < 0 && velocity < 0) {
+                altitude = 0;
+                velocity = 0;
+            }
+            engine.burn(dt);
+            time += dt;
+            cout << "Время: " << time << " с | "
+                << "Высота: " << altitude << " м | "
+                << "Скорость: " << velocity << " м/с | "
+                << "Тяга: " << T << " Н | "
+                << "Сопротивление: " << D << " Н | "
+                << "Топливо: " << engine.getFuel() << " кг\n";
+            if (altitude <= 0 && time > dt) {
+                cout << "Самолет достиг поверхности земли\n";
+                break;
+            }
+        }
+    }
+    void printSummary() const {
+        cout << "\nИТОГОВЫЕ ДАННЫЕ ПОЛЕТА\n";
+        cout << "Время в воздухе: " << time << " с\n";
+        cout << "Максимальная высота: " << altitude << " м\n";
+        cout << "Конечная скорость: " << velocity << " м/с\n";
+        cout << "Остаток топлива: " << engine.getFuel() << " кг\n";
+    }
+};
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    cout << "КОМПЛЕКСНАЯ СИСТЕМА МОДЕЛИРОВАНИЯ ПОЛЕТА\n\n";
+    Engine myEngine(500000.0, 5.0, 200.0);
+    Aerodynamics myAero(0.03, 1.225, 30.0);
+    FlightSystem flight(myEngine, myAero, 10000.0);
+    flight.simulate(1.0, 20.0);
+    flight.printSummary();
+    return 0;
+}
