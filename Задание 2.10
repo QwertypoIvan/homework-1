@@ -1,0 +1,73 @@
+#include <iostream>
+#include <vector>
+#include <iomanip>
+
+using namespace std;
+
+struct Point {
+    double x, y, z;
+};
+
+class Rocket {
+private:
+    double x, y, z;
+    double vx, vy, vz;
+    const double g = 9.8;
+
+public:
+    Rocket(double start_x, double start_y, double start_z,
+        double start_vx, double start_vy, double start_vz)
+        : x(start_x), y(start_y), z(start_z), vx(start_vx), vy(start_vy), vz(start_vz) {}
+    void updatePosition(double dt) {
+        x += vx * dt;
+        y += vy * dt;
+        z += vz * dt;
+        vz -= g * dt;
+        if (z < 0) {
+            z = 0;
+            vz = 0;
+        }
+    }
+    void changeVelocity(double dvx, double dvy, double dvz) {
+        vx += dvx;
+        vy += dvy;
+        vz += dvz;
+    }
+    Point getPosition() const {
+        return { x, y, z };
+    }
+};
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    vector<Rocket> squad;
+    squad.reserve(5);
+    squad.push_back(Rocket(1000, 10, 0, 50, 0, 80));
+    squad.push_back(Rocket(900, 15, -5, 40, 5, 75));
+    squad.push_back(Rocket(1100, 0, 10, 60, -10, 15));
+    squad.push_back(Rocket(950, 5, 5, 45, 0, 30));
+    squad.push_back(Rocket(1050, -10, 0, 55, 10, 110));
+    vector<vector<Point>> trajectories(5);
+    double T = 10.0;
+    double dt = 0.1; 
+
+    for (double t = 0; t <= T; t += dt) {
+        for (int i = 0; i < squad.size(); ++i) {
+            trajectories[i].push_back(squad[i].getPosition());
+            squad[i].updatePosition(dt);
+        }
+    }
+    cout << "Конечные положения ракет (t = 10 сек)" << endl;
+    cout << left << setw(10) << "Ракета" << setw(15) << "X" << setw(15) << "Y" << setw(15) << "Z" << endl;
+    cout << string(55, '-') << endl;
+
+    for (int i = 0; i < squad.size(); ++i) {
+        Point p = squad[i].getPosition();
+        cout << left << setw(10) << (i + 1)
+            << setw(15) << fixed << setprecision(2) << p.x
+            << setw(15) << p.y
+            << setw(15) << p.z << endl;
+    }
+
+    return 0;
+}
