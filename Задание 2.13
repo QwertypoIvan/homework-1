@@ -1,0 +1,20 @@
+#include <iostream>
+#include <vector>
+#include <algorithm>
+
+using namespace std;
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    vector<double> temps = { 20.5, -150.0, 25.0, 300.0, 22.1, 21.0, -200.0, 24.5 };
+    cout << "Исходный вектор: ";
+    for (double t : temps) cout << t << ", ";
+    cout << endl;
+    auto new_end = remove_if(temps.begin(), temps.end(), [](double t) {
+        return t < -100.0 || t > 200.0;
+        });
+    temps.erase(new_end, temps.end());
+    cout << "Очищенный вектор: ";
+    for (double t : temps) cout << t << ", ";
+    return 0;
+}
