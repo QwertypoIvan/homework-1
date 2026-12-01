@@ -1,0 +1,13 @@
+#include <iostream>
+#include <vector>
+
+using namespace std;
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    vector<int> sensor_data = { 10, 0, 15, 0, 20, 25, 0, 0, 30, 0 };
+    int zero_count = count(sensor_data.begin(), sensor_data.end(), 0);
+    cout << "Всего измерений: " << sensor_data.size() << endl;
+    cout << "Нулевых показаний (датчик не работал): " << zero_count << endl;
+    return 0;
+}
