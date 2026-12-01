@@ -1,0 +1,18 @@
+#include <iostream>
+#include <vector>
+
+using namespace std;
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    vector<double> heights = { 0.0, 15.0, 30.0, 45.0, 50.0, 45.0, 30.0, 15.0 };
+    vector<double> times = { 0.0,  1.0,  2.0,  3.0,  4.0,  5.0,  6.0,  7.0 };
+    auto max = max_element(heights.begin(), heights.end());
+    double max_height = *max;
+    int max_idx = distance(heights.begin(), max);
+    double max_time = times[max_idx];
+    cout << "Максимальная высота: " << max_height << " м" << endl;
+    cout << "Достигнута в момент времени: " << max_time << " с" << endl;
+    cout << endl;
+    return 0;
+}
