@@ -1,0 +1,877 @@
+#include <iostream>
+#include <vector>
+#include <cmath>
+#include <iomanip>
+#include <fstream>
+#include <string>
+#include <algorithm>
+#include <limits>
+#include <cstdlib>
+#include <stdexcept>
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+
+//строка 30 = изменил thrustThrottle с 1.00 на 1.34
+
+
+
+enum class Criterion {
+    MinTime, // лямбда = 0 — минимальное время маневра
+    MinFuel  // лямбда = 1 — минимальный расход топлива
+};
+
+struct VariantConfig {
+    double initialMassKg = 13900.0;
+    double minMassKg = 9500.0;
+    double wingAreaM2 = 70.0;
+    int    engineCount = 3; //поменял с 3 на 6 (эксперимент)
+    double thrustThrottle = 1.34;
+    double engineAngleRad = 0.0; //поменял с 0 на 3
+
+    double startAltM = 300.0;
+    double endAltM = 4000.0;
+    double startVelMs = 250.0 / 3.6;
+    double endVelMs = 550.0 / 3.6;
+
+    int    stepsAlt = 15;
+    int    stepsMach = 15;
+
+    // Эксплуатационные ограничения
+    double maxClimbAngleRad = 15.0 * 3.14159265358979323846 / 180.0;
+};
+
+class AtmosphereModel {
+private:
+    double tSeaLevel;      // Температура на уровне моря T0, К
+    double pSeaLevel;      // Давление на уровне моря p0, Па
+    double gSeaLevel;      // Ускорение свободного падения g0, м/с^2
+    double lapseRate;      // Температурный градиент L, К/м
+    double gasConstant;    // Удельная газовая постоянная воздуха R, Дж/(кг*К)
+    double adiabaticRatio; // Показатель адиабаты k
+
+public:
+    AtmosphereModel()
+        : tSeaLevel(288.15),
+        pSeaLevel(101325.0),
+        gSeaLevel(9.80665),
+        lapseRate(0.0065),
+        gasConstant(287.05287),
+        adiabaticRatio(1.4) {}
+
+    double temperature(double h) const {
+        double hClamped = std::min(h, 11000.0);
+        return tSeaLevel - lapseRate * hClamped;
+    }
+
+    double pressure(double h) const {
+        if (h <= 11000.0) {
+            double T = temperature(h);
+            return pSeaLevel * std::pow(T / tSeaLevel, gSeaLevel / (lapseRate * gasConstant));
+        }
+        double p11 = pressure(11000.0);
+        double t11 = temperature(11000.0);
+        return p11 * std::exp(-gSeaLevel * (h - 11000.0) / (gasConstant * t11));
+    }
+
+    double density(double h) const {
+        return pressure(h) / (gasConstant * temperature(h));
+    }
+
+    double soundSpeed(double h) const {
+        return std::sqrt(adiabaticRatio * gasConstant * temperature(h));
+    }
+
+    double gravity(double h) const {
+        constexpr double R_EARTH = 6356767.0;
+        double ratio = R_EARTH / (R_EARTH + h);
+        return gSeaLevel * ratio * ratio;
+    }
+
+    double toMach(double velocityMs, double h) const {
+        return velocityMs / soundSpeed(h);
+    }
+
+    double toVelocity(double mach, double h) const {
+        return mach * soundSpeed(h);
+    }
+};
+
+
+
+
+
+
+
+
+
+// АЭРОДИНАМИКА И СИЛОВАЯ УСТАНОВКА ЯК-40 (с тремя АИ-25)
+
+class Yak40Model {
+private:
+    VariantConfig cfg;
+
+    // Билинейная интерполяция по таблицам характеристик (H_km, Mach)
+    double interp1D(double x, const std::vector<double>& xs, const std::vector<double>& ys) const {
+        if (x <= xs.front()) return ys.front();
+        if (x >= xs.back())  return ys.back();
+        for (size_t i = 0; i + 1 < xs.size(); ++i) {
+            if (x >= xs[i] && x <= xs[i + 1]) {
+                double t = (x - xs[i]) / (xs[i + 1] - xs[i]);
+                return ys[i] + t * (ys[i + 1] - ys[i]);
+            }
+        }
+        return ys.back();
+    }
+
+    double interp2D(double hKm, double mach,
+        const std::vector<double>& hGrid,
+        const std::vector<double>& mGrid,
+        const std::vector<std::vector<double>>& table) const {
+        std::vector<double> colValues(mGrid.size());
+        for (size_t j = 0; j < mGrid.size(); ++j) {
+            colValues[j] = interp1D(hKm, hGrid, table[j]);
+        }
+        return interp1D(mach, mGrid, colValues);
+    }
+
+public:
+    explicit Yak40Model(const VariantConfig& config) : cfg(config) {}
+
+    double wingArea() const { return cfg.wingAreaM2; }
+    double engineAngleRad() const { return cfg.engineAngleRad; }
+
+    // Коэффициент подъемной силы Cy от alpha
+    double liftCoeff(double alphaDeg) const {
+        constexpr double alphaZeroDeg = 1.5;   // Угол нулевой подъемной силы
+        constexpr double cySlope = 0.085; // Производная Cy по alpha (1/град)
+        return cySlope * (alphaDeg - alphaZeroDeg);
+    }
+
+    // Угол атаки по Cy
+    double alphaFromCyDeg(double cy) const {
+        constexpr double alphaZeroDeg = 1.5;
+        constexpr double cySlope = 0.085;
+        return alphaZeroDeg + cy / cySlope;
+    }
+
+    // Проверка на выход за пределы по углу атаки и Cy_max с учетом числа Маха
+    bool isAerodynamicallyValid(double cy, double mach) const {
+        double alphaDeg = alphaFromCyDeg(cy);
+        // Критический Cy падает от 1.35 (при M=0.2) до 1.00 (при M=0.5)
+        double cyMax = (mach <= 0.2) ? 1.35 : std::max(0.95, 1.35 - 1.16 * (mach - 0.2));
+        double alphaCritDeg = (mach <= 0.2) ? 16.0 : std::max(11.0, 16.0 - 16.6 * (mach - 0.2));
+        return (cy >= 0.0) && (cy <= cyMax) && (alphaDeg <= alphaCritDeg);
+    }
+
+    // Коэффициент лобового сопротивления Cx(Cy, M)
+    double dragCoeff(double cy, double mach) const {
+        std::vector<double> mNodes = { 0.2,   0.4,   0.6,   0.7 };
+        std::vector<double> cx0Nodes = { 0.023, 0.025, 0.027, 0.03 };
+        double cx0 = interp1D(mach, mNodes, cx0Nodes);
+        constexpr double inducedA = 0.0445; // Коэффициент индуктивного сопротивления
+        return cx0 + inducedA * cy * cy;
+    }
+
+    // Сила лобового сопротивления X (Н), X=Cx*q*S
+    double dragForceN(double rho, double velocityMs, double cy, double mach) const {
+        double q = 0.5 * rho * velocityMs * velocityMs;
+        return dragCoeff(cy, mach) * q * cfg.wingAreaM2;
+    }
+
+    // Суммарная располагаемая тяга 3 двигателей АИ-25 в Ньютонах (Рис. 8, сплошные кривые)
+    double totalThrustN(double hMeters, double mach) const {
+        constexpr double G_STANDARD = 9.80665;
+        double hKm = hMeters / 1000.0;
+        std::vector<double> hGrid = { 0.0, 4.0, 8.0 };
+        std::vector<double> mGrid = { 0.0, 0.2, 0.4, 0.6 };
+
+        // Тяга 1 двигателя на номинальном режиме (кгс) по Рис. 8
+        std::vector<std::vector<double>> thrustTableKgf = {
+            {1140.0, 850.0, 560.0}, // M = 0.0
+            { 900.0, 725.0, 550.0}, // M = 0.2
+            { 730.0, 610.0, 460.0}, // M = 0.4
+            { 660.0, 530.0, 400.0}  // M = 0.6
+        };
+
+        double oneEngineKgf = interp2D(hKm, mach, hGrid, mGrid, thrustTableKgf);
+        double totalKgf = oneEngineKgf * cfg.engineCount * cfg.thrustThrottle;
+        return totalKgf * G_STANDARD;
+    }
+
+    // Удельный расход топлива Cp, кг / (кгс * ч)
+    double specificFuelConsumption(double hMeters, double mach) const {
+        double hKm = hMeters / 1000.0;
+        std::vector<double> hGrid = { 0.0, 4.0, 8.0 };
+        std::vector<double> mGrid = { 0.0, 0.2, 0.4, 0.6 };
+
+        std::vector<std::vector<double>> cpTable = {
+            {0.6, 0.52, 0.44}, // M = 0.0
+            {0.70, 0.64, 0.64}, // M = 0.2
+            {0.9, 0.78, 0.76}, // M = 0.4
+            {1.1, 0.91, 0.81}  // M = 0.6
+        };
+
+        return interp2D(hKm, mach, hGrid, mGrid, cpTable);
+    }
+
+    // Секундный расход топлива всеми двигателями, кг/с
+    double fuelFlowKgPerSec(double hMeters, double mach) const {
+        constexpr double G_STANDARD = 9.80665;
+        double thrustKgf = totalThrustN(hMeters, mach) / G_STANDARD;
+        double cp = specificFuelConsumption(hMeters, mach);
+        return (thrustKgf * cp) / 3600.0;
+    }
+};
+
+
+
+
+
+
+
+
+
+//РАСЧЕТ ЭЛЕМЕНТАРНЫХ УЧАСТКОВ ТРАЕКТОРИИ
+
+enum class ManeuverType {
+    LevelAccel,  // Разгон при H = const
+    MachClimb,   // Подъем при M = const
+    ClimbAccel   // Подъем-разгон
+};
+
+struct SegmentResult {
+    bool   feasible = false;
+    double dtSec = 0.0;
+    double dFuelKg = 0.0;
+    double dDistM = 0.0;
+    double alphaDeg = 0.0;
+    double thetaDeg = 0.0;
+};
+
+class ManeuverPhysics {
+private:
+    const AtmosphereModel& atm;
+    const Yak40Model& ac;
+    const VariantConfig& cfg;
+    static constexpr double RAD_TO_DEG = 180.0 / 3.14159265358979323846;
+    static constexpr double DEG_TO_RAD = 3.14159265358979323846 / 180.0;
+    static constexpr double MAX_STEP_DT = 300.0; // Макс. время одного шага сетки, с
+
+    // Поиск угла атаки alpha, при котором  Y + P*sin(alpha+phi) = m*g*cos(Theta)
+    bool solveAerodynamics(double hMid, double vMid, double machMid,
+        double massKg, double thrustN, double cosTheta,
+        double& outCy, double& outAlphaDeg, double& outDragN) const {
+        double rho = atm.density(hMid);
+        double gLocal = atm.gravity(hMid);
+        double qS = 0.5 * rho * vMid * vMid * ac.wingArea();
+        if (qS <= 1.0) return false;
+
+        double alphaDeg = 4.0; //типичное значение угла атаки в полёте
+        double cy = ac.liftCoeff(alphaDeg);
+
+        for (int iter = 0; iter < 10; ++iter) {
+            double alphaRad = alphaDeg * DEG_TO_RAD;
+            double liftNeeded = massKg * gLocal * cosTheta
+                - thrustN * std::sin(alphaRad + ac.engineAngleRad());
+            cy = liftNeeded / qS;
+            double nextAlphaDeg = ac.alphaFromCyDeg(cy);
+
+            if (std::abs(nextAlphaDeg - alphaDeg) < 1e-3) {
+                alphaDeg = nextAlphaDeg;
+                break;
+            }
+            alphaDeg = nextAlphaDeg;
+        }
+
+        if (!ac.isAerodynamicallyValid(cy, machMid)) {
+            return false;
+        }
+
+        outCy = cy;
+        outAlphaDeg = alphaDeg;
+        outDragN = ac.dragForceN(rho, vMid, cy, machMid);
+        return true;
+    }
+
+public:
+    ManeuverPhysics(const AtmosphereModel& atmosphere,
+        const Yak40Model& aircraft,
+        const VariantConfig& config)
+        : atm(atmosphere), ac(aircraft), cfg(config) {}
+
+    SegmentResult evaluate(ManeuverType type,
+        double h1, double m1,
+        double h2, double m2,
+        double massKg) const {
+        SegmentResult res;
+
+        double hMid = 0.5 * (h1 + h2);
+        double v1 = atm.toVelocity(m1, h1);
+        double v2 = atm.toVelocity(m2, h2);
+        double vMid = 0.5 * (v1 + v2);
+        double machMid = atm.toMach(vMid, hMid); // Согласовано с vMid и hMid
+
+        double gLocal = atm.gravity(hMid);
+        double thrustN = ac.totalThrustN(hMid, machMid);
+        double fuelFlow = ac.fuelFlowKgPerSec(hMid, machMid);
+
+        double cy = 0.0, alphaDeg = 0.0, dragN = 0.0;
+
+        if (type == ManeuverType::LevelAccel) {
+            if (!solveAerodynamics(hMid, vMid, machMid, massKg, thrustN, 1.0, cy, alphaDeg, dragN)) {
+                return res;
+            }
+            double alphaRad = alphaDeg * DEG_TO_RAD;
+            double netForce = thrustN * std::cos(alphaRad + ac.engineAngleRad()) - dragN;
+            if (netForce <= 50.0) return res;
+
+            double dt = massKg * (v2 - v1) / netForce;
+            if (dt <= 0.0 || dt > MAX_STEP_DT) return res;
+
+            res.dtSec = dt;
+            res.dFuelKg = fuelFlow * dt;
+            res.dDistM = vMid * dt;
+            res.alphaDeg = alphaDeg;
+            res.thetaDeg = 0.0;
+            res.feasible = true;
+            return res;
+        }
+
+        if (type == ManeuverType::MachClimb) {
+            if (!solveAerodynamics(hMid, vMid, machMid, massKg, thrustN, 1.0, cy, alphaDeg, dragN)) {
+                return res;
+            }
+            double dVdH = (v2 - v1) / (h2 - h1);
+            double denom = massKg * (gLocal + vMid * dVdH);
+            if (denom <= 10.0) return res;
+
+            double alphaRad = alphaDeg * DEG_TO_RAD;
+            double excessThrust = thrustN * std::cos(alphaRad + ac.engineAngleRad()) - dragN;
+            double sinTheta = excessThrust / denom;
+            if (sinTheta <= 0.002 || sinTheta > std::sin(cfg.maxClimbAngleRad)) return res;
+
+            // Уточнение аэродинамики и угла наклона с учетом cos(Theta)
+            double cosTheta = std::sqrt(std::max(0.0, 1.0 - sinTheta * sinTheta));
+            if (!solveAerodynamics(hMid, vMid, machMid, massKg, thrustN, cosTheta, cy, alphaDeg, dragN)) {
+                return res;
+            }
+            alphaRad = alphaDeg * DEG_TO_RAD;
+            excessThrust = thrustN * std::cos(alphaRad + ac.engineAngleRad()) - dragN;
+            sinTheta = excessThrust / denom;
+            if (sinTheta <= 0.002 || sinTheta > std::sin(cfg.maxClimbAngleRad)) return res;
+            cosTheta = std::sqrt(std::max(0.0, 1.0 - sinTheta * sinTheta));
+
+            double dt = (h2 - h1) / (vMid * sinTheta);
+            if (dt <= 0.0 || dt > MAX_STEP_DT) return res;
+
+            res.dtSec = dt;
+            res.dFuelKg = fuelFlow * dt;
+            res.dDistM = vMid * cosTheta * dt;
+            res.alphaDeg = alphaDeg;
+            res.thetaDeg = std::asin(sinTheta) * RAD_TO_DEG;
+            res.feasible = true;
+            return res;
+        }
+
+        // Совмещенный подъем-разгон (ClimbAccel)
+        if (!solveAerodynamics(hMid, vMid, machMid, massKg, thrustN, 1.0, cy, alphaDeg, dragN)) {
+            return res;
+        }
+        double kSlope = (h2 - h1) / (v2 - v1);
+        double denom = massKg * (vMid + kSlope * gLocal);
+        if (denom <= 10.0) return res;
+
+        double alphaRad = alphaDeg * DEG_TO_RAD;
+        double excessThrust = thrustN * std::cos(alphaRad + ac.engineAngleRad()) - dragN;
+        double sinTheta = (kSlope * excessThrust) / denom;
+        if (sinTheta <= 0.002 || sinTheta > std::sin(cfg.maxClimbAngleRad)) return res;
+
+        // Уточнение с учетом cos(Theta)
+        double cosTheta = std::sqrt(std::max(0.0, 1.0 - sinTheta * sinTheta));
+        if (!solveAerodynamics(hMid, vMid, machMid, massKg, thrustN, cosTheta, cy, alphaDeg, dragN)) {
+            return res;
+        }
+        alphaRad = alphaDeg * DEG_TO_RAD;
+        excessThrust = thrustN * std::cos(alphaRad + ac.engineAngleRad()) - dragN;
+        sinTheta = (kSlope * excessThrust) / denom;
+        if (sinTheta <= 0.002 || sinTheta > std::sin(cfg.maxClimbAngleRad)) return res;
+        cosTheta = std::sqrt(std::max(0.0, 1.0 - sinTheta * sinTheta));
+
+        double dt = (h2 - h1) / (vMid * sinTheta);
+        if (dt <= 0.0 || dt > MAX_STEP_DT) return res;
+
+        res.dtSec = dt;
+        res.dFuelKg = fuelFlow * dt;
+        res.dDistM = vMid * cosTheta * dt;
+        res.alphaDeg = alphaDeg;
+        res.thetaDeg = std::asin(sinTheta) * RAD_TO_DEG;
+        res.feasible = true;
+        return res;
+    }
+};
+
+
+
+// СЕТКА СОСТОЯНИЙ. МЕТОД ДИНАМИЧЕСКОГО ПРОГРАММИРОВАНИЯ БЕЛЛМАНА
+
+struct TrajectoryNode {
+    int    stepIndex = 0;
+    std::string maneuverName;
+    double timeSec = 0.0;
+    double altM = 0.0;
+    double velMs = 0.0;
+    double mach = 0.0;
+    double alphaDeg = 0.0;
+    double thetaDeg = 0.0;
+    double massKg = 0.0;
+    double fuelKg = 0.0;
+    double distM = 0.0;
+};
+
+class BellmanOptimizer {
+private:
+    VariantConfig cfg;
+    const AtmosphereModel& atm;
+    const Yak40Model& ac;
+    ManeuverPhysics physics;
+
+    std::vector<double> altGrid;  // Узлы по высоте H_0 ... H_h
+    std::vector<double> machGrid; // Узлы по числу Маха M_0 ... M_m
+
+    enum class StepDir { None = -1, Accel = 0, Climb = 1, Diag = 2 };
+
+    double calcLevelTrimAlphaDeg(double h, double v, double massKg) const {
+        double rho = atm.density(h);
+        double gLocal = atm.gravity(h);
+        double qS = 0.5 * rho * v * v * ac.wingArea();
+        if (qS <= 1.0) return 0.0;
+        double cy = (massKg * gLocal) / qS;
+        return ac.alphaFromCyDeg(cy);
+    }
+
+    double pathObjective(const std::vector<TrajectoryNode>& path, Criterion crit) const {
+        if (path.empty()) return std::numeric_limits<double>::infinity();
+        return (crit == Criterion::MinTime) ? path.back().timeSec : path.back().fuelKg;
+    }
+
+public:
+    BellmanOptimizer(const VariantConfig& config,
+        const AtmosphereModel& atmosphere,
+        const Yak40Model& aircraft)
+        : cfg(config), atm(atmosphere), ac(aircraft), physics(atmosphere, aircraft, config) {
+        if (cfg.stepsAlt < 1 || cfg.stepsMach < 1 || cfg.endAltM <= cfg.startAltM + 1.0) {
+            throw std::invalid_argument("Некорректные границы по высоте или число шагов сетки!");
+        }
+        if (cfg.initialMassKg <= cfg.minMassKg) {
+            throw std::invalid_argument("Начальная масса должна быть больше массы пустого ЛА!");
+        }
+
+        double mStart = atm.toMach(cfg.startVelMs, cfg.startAltM);
+        double mEnd = atm.toMach(cfg.endVelMs, cfg.endAltM);
+        if (mEnd <= mStart + 1e-4) {
+            throw std::invalid_argument("Конечное число Маха должно быть больше начального!");
+        }
+
+        altGrid.resize(cfg.stepsAlt + 1);
+        machGrid.resize(cfg.stepsMach + 1);
+
+        double dH = (cfg.endAltM - cfg.startAltM) / cfg.stepsAlt;
+        double dM = (mEnd - mStart) / cfg.stepsMach;
+
+        for (int i = 0; i <= cfg.stepsAlt; ++i) altGrid[i] = cfg.startAltM + i * dH;
+        for (int j = 0; j <= cfg.stepsMach; ++j) machGrid[j] = mStart + j * dM;
+    }
+
+    std::vector<TrajectoryNode> solve(Criterion crit) const {
+        int nH = cfg.stepsAlt;
+        int nM = cfg.stepsMach;
+        constexpr double INF = std::numeric_limits<double>::infinity();
+
+        std::vector<std::vector<double>> minCostToGoal(nH + 1, std::vector<double>(nM + 1, INF));
+        std::vector<TrajectoryNode> bestPath;
+        double bestObjective = INF;
+
+        // Итеративное уточнение средней массы по траектории (1-й проход: m0, 2-й: m0 - 0.5*G_т)
+        double referenceMass = cfg.initialMassKg;
+
+        for (int pass = 0; pass < 2; ++pass) {
+            std::vector<std::vector<SegmentResult>> segAccel(nH + 1, std::vector<SegmentResult>(nM + 1));
+            std::vector<std::vector<SegmentResult>> segClimb(nH + 1, std::vector<SegmentResult>(nM + 1));
+            std::vector<std::vector<SegmentResult>> segDiag(nH + 1, std::vector<SegmentResult>(nM + 1));
+
+            for (int i = 0; i <= nH; ++i) {
+                for (int j = 0; j <= nM; ++j) {
+                    if (j < nM) {
+                        segAccel[i][j] = physics.evaluate(
+                            ManeuverType::LevelAccel, altGrid[i], machGrid[j],
+                            altGrid[i], machGrid[j + 1], referenceMass);
+                    }
+                    if (i < nH) {
+                        segClimb[i][j] = physics.evaluate(
+                            ManeuverType::MachClimb, altGrid[i], machGrid[j],
+                            altGrid[i + 1], machGrid[j], referenceMass);
+                    }
+                    if (i < nH && j < nM) {
+                        segDiag[i][j] = physics.evaluate(
+                            ManeuverType::ClimbAccel, altGrid[i], machGrid[j],
+                            altGrid[i + 1], machGrid[j + 1], referenceMass);
+                    }
+                }
+            }
+
+            // Обратный ход метода Беллмана
+            std::fill(minCostToGoal.begin(), minCostToGoal.end(), std::vector<double>(nM + 1, INF));
+            minCostToGoal[nH][nM] = 0.0;
+
+            for (int i = nH; i >= 0; --i) {
+                for (int j = nM; j >= 0; --j) {
+                    if (i == nH && j == nM) continue;
+
+                    double bestVal = INF;
+                    if (j < nM && segAccel[i][j].feasible && std::isfinite(minCostToGoal[i][j + 1])) {
+                        double w = (crit == Criterion::MinTime) ? segAccel[i][j].dtSec : segAccel[i][j].dFuelKg;
+                        bestVal = std::min(bestVal, w + minCostToGoal[i][j + 1]);
+                    }
+                    if (i < nH && segClimb[i][j].feasible && std::isfinite(minCostToGoal[i + 1][j])) {
+                        double w = (crit == Criterion::MinTime) ? segClimb[i][j].dtSec : segClimb[i][j].dFuelKg;
+                        bestVal = std::min(bestVal, w + minCostToGoal[i + 1][j]);
+                    }
+                    if (i < nH && j < nM && segDiag[i][j].feasible && std::isfinite(minCostToGoal[i + 1][j + 1])) {
+                        double w = (crit == Criterion::MinTime) ? segDiag[i][j].dtSec : segDiag[i][j].dFuelKg;
+                        bestVal = std::min(bestVal, w + minCostToGoal[i + 1][j + 1]);
+                    }
+                    minCostToGoal[i][j] = bestVal;
+                }
+            }
+
+            // Проверка достижимости конечной точки из стартового узла (0, 0)
+            if (!std::isfinite(minCostToGoal[0][0])) {
+                std::cerr << "Ошибка: конечная точка недостижима при заданных ограничениях!\n";
+                return {};
+            }
+
+            // Прямой проход с пересчетом весов по фактической убывающей массе curMass
+            std::vector<TrajectoryNode> currentPath;
+            int curI = 0, curJ = 0, step = 0;
+            double curTime = 0.0, curFuel = 0.0, curDist = 0.0;
+            double curMass = cfg.initialMassKg;
+
+            double v0 = atm.toVelocity(machGrid[0], altGrid[0]);
+            double alpha0 = calcLevelTrimAlphaDeg(altGrid[0], v0, curMass);
+            currentPath.push_back({ 0, "Старт", 0.0, altGrid[0], v0, machGrid[0], alpha0, 0.0, curMass, 0.0, 0.0 });
+
+            bool reachedGoal = true;
+            while (curI < nH || curJ < nM) {
+                double bestTotal = INF;
+                StepDir chosenDir = StepDir::None;
+                SegmentResult chosenSeg;
+
+                if (curJ < nM && std::isfinite(minCostToGoal[curI][curJ + 1])) {
+                    SegmentResult cand = physics.evaluate(
+                        ManeuverType::LevelAccel, altGrid[curI], machGrid[curJ],
+                        altGrid[curI], machGrid[curJ + 1], curMass);
+                    if (cand.feasible && (curMass - cand.dFuelKg >= cfg.minMassKg)) {
+                        double w = (crit == Criterion::MinTime) ? cand.dtSec : cand.dFuelKg;
+                        if (w + minCostToGoal[curI][curJ + 1] < bestTotal) {
+                            bestTotal = w + minCostToGoal[curI][curJ + 1];
+                            chosenDir = StepDir::Accel;
+                            chosenSeg = cand;
+                        }
+                    }
+                }
+
+                if (curI < nH && std::isfinite(minCostToGoal[curI + 1][curJ])) {
+                    SegmentResult cand = physics.evaluate(
+                        ManeuverType::MachClimb, altGrid[curI], machGrid[curJ],
+                        altGrid[curI + 1], machGrid[curJ], curMass);
+                    if (cand.feasible && (curMass - cand.dFuelKg >= cfg.minMassKg)) {
+                        double w = (crit == Criterion::MinTime) ? cand.dtSec : cand.dFuelKg;
+                        if (w + minCostToGoal[curI + 1][curJ] < bestTotal) {
+                            bestTotal = w + minCostToGoal[curI + 1][curJ];
+                            chosenDir = StepDir::Climb;
+                            chosenSeg = cand;
+                        }
+                    }
+                }
+
+                if (curI < nH && curJ < nM && std::isfinite(minCostToGoal[curI + 1][curJ + 1])) {
+                    SegmentResult cand = physics.evaluate(
+                        ManeuverType::ClimbAccel, altGrid[curI], machGrid[curJ],
+                        altGrid[curI + 1], machGrid[curJ + 1], curMass);
+                    if (cand.feasible && (curMass - cand.dFuelKg >= cfg.minMassKg)) {
+                        double w = (crit == Criterion::MinTime) ? cand.dtSec : cand.dFuelKg;
+                        if (w + minCostToGoal[curI + 1][curJ + 1] < bestTotal) {
+                            bestTotal = w + minCostToGoal[curI + 1][curJ + 1];
+                            chosenDir = StepDir::Diag;
+                            chosenSeg = cand;
+                        }
+                    }
+                }
+
+                if (chosenDir == StepDir::None) {
+                    std::cerr << "Предупреждение: маршрут прерван на узле (" << curI << ", " << curJ << ") (запас топлива или тяги исчерпан)\n";
+                    reachedGoal = false;
+                    break;
+                }
+
+                std::string label;
+                if (chosenDir == StepDir::Accel) {
+                    curJ++;
+                    label = "Разгон";
+                }
+                else if (chosenDir == StepDir::Climb) {
+                    curI++;
+                    label = "Подъем (M=const)";
+                }
+                else {
+                    curI++;
+                    curJ++;
+                    label = "Подъем-разгон";
+                }
+
+                step++;
+                curTime += chosenSeg.dtSec;
+                curFuel += chosenSeg.dFuelKg;
+                curDist += chosenSeg.dDistM;
+                curMass -= chosenSeg.dFuelKg;
+
+                double vNode = atm.toVelocity(machGrid[curJ], altGrid[curI]);
+                currentPath.push_back({
+                    step, label, curTime, altGrid[curI], vNode, machGrid[curJ],
+                    chosenSeg.alphaDeg, chosenSeg.thetaDeg, curMass, curFuel, curDist
+                    });
+            }
+
+            if (reachedGoal) {
+                double obj = pathObjective(currentPath, crit);
+                if (obj < bestObjective) {
+                    bestObjective = obj;
+                    bestPath = currentPath;
+                }
+                referenceMass = cfg.initialMassKg - 0.5 * curFuel;
+            }
+        }
+
+        return bestPath;
+    }
+};
+
+// ЧАСТЬ 5. ВЫВОД, ЭКСПОРТ В CSV И ПОСТРОЕНИЕ ГРАФИКОВ В GNUPLOT
+
+class ReportExporter {
+public:
+    static void printConsoleTable(const std::vector<TrajectoryNode>& path,
+        const std::string& title) {
+        if (path.empty()) {
+            std::cout << "Траектория пуста — нечего выводить.\n";
+            return;
+        }
+
+        std::cout << "\n=========================================================================================================\n";
+        std::cout << "  " << title << "\n";
+        std::cout << "=========================================================================================================\n";
+        std::cout << std::left << std::setw(4) << "N"
+            << std::setw(18) << "Участок"
+            << std::right
+            << std::setw(9) << "t, с"
+            << std::setw(9) << "H, м"
+            << std::setw(10) << "V, км/ч"
+            << std::setw(8) << "M"
+            << std::setw(10) << "alpha, °"
+            << std::setw(10) << "theta, °"
+            << std::setw(11) << "m, кг"
+            << std::setw(10) << "Gт, кг"
+            << std::setw(10) << "L, км" << "\n";
+        std::cout << "---------------------------------------------------------------------------------------------------------\n";
+
+        std::cout << std::fixed;
+        for (const auto& node : path) {
+            std::cout << std::left << std::setw(4) << node.stepIndex
+                << std::setw(18) << node.maneuverName
+                << std::right
+                << std::setw(9) << std::setprecision(1) << node.timeSec
+                << std::setw(9) << std::setprecision(0) << node.altM
+                << std::setw(10) << std::setprecision(1) << (node.velMs * 3.6)
+                << std::setw(8) << std::setprecision(3) << node.mach
+                << std::setw(10) << std::setprecision(2) << node.alphaDeg
+                << std::setw(10) << std::setprecision(2) << node.thetaDeg
+                << std::setw(11) << std::setprecision(1) << node.massKg
+                << std::setw(10) << std::setprecision(2) << node.fuelKg
+                << std::setw(10) << std::setprecision(2) << (node.distM / 1000.0) << "\n";
+        }
+
+        const auto& last = path.back();
+        std::cout << "---------------------------------------------------------------------------------------------------------\n";
+        std::cout << "ИТОГО: Время = " << std::setprecision(2) << last.timeSec << " с ("
+            << std::setprecision(2) << (last.timeSec / 60.0) << " мин) | "
+            << "Топливо = " << std::setprecision(2) << last.fuelKg << " кг | "
+            << "Дальность = " << std::setprecision(2) << (last.distM / 1000.0) << " км\n";
+        std::cout << "=========================================================================================================\n";
+    }
+
+    static bool exportToCsv(const std::vector<TrajectoryNode>& path,
+        const std::string& filename) {
+        std::ofstream file(filename);
+        if (!file.is_open()) {
+            std::cerr << "Ошибка открытия файла для записи: " << filename << "\n";
+            return false;
+        }
+
+        // Принудительно ставим классическую локаль (точка в дробях) для совместимости с Gnuplot/Python
+        file.imbue(std::locale::classic());
+        file << "step,maneuver,time_s,altitude_m,velocity_kmh,mach,alpha_deg,theta_deg,mass_kg,fuel_kg,distance_km\n";
+
+        file << std::fixed << std::setprecision(4);
+        for (const auto& n : path) {
+            file << n.stepIndex << ","
+                << n.maneuverName << ","
+                << n.timeSec << ","
+                << n.altM << ","
+                << (n.velMs * 3.6) << ","
+                << n.mach << ","
+                << n.alphaDeg << ","
+                << n.thetaDeg << ","
+                << n.massKg << ","
+                << n.fuelKg << ","
+                << (n.distM / 1000.0) << "\n";
+        }
+
+        std::cout << "Таблица сохранена в файл: " << filename << "\n";
+        return true;
+    }
+
+    static void generateGnuplotScript(const std::string& csvFile,
+        const std::string& prefix,
+        const std::string& chartTitle) {
+        std::string gpFile = "plot_" + prefix + ".gp";
+        std::string pngFile = "chart_" + prefix + ".png";
+
+        std::ofstream gp(gpFile);
+        if (!gp.is_open()) {
+            std::cerr << "Не удалось создать скрипт Gnuplot: " << gpFile << "\n";
+            return;
+        }
+
+        gp << "set datafile separator ','\n";
+        gp << "set terminal pngcairo size 1280,820 enhanced font 'Arial,11'\n";
+        gp << "set output '" << pngFile << "'\n";
+        gp << "set encoding utf8\n";
+        gp << "set multiplot layout 2,2 title '" << chartTitle << "' font ',14'\n\n";
+
+        // 1. Главный график по методичке: H(V)
+        gp << "set title 'Программная траектория H(V)'\n";
+        gp << "set xlabel 'Скорость V, км/ч'\n";
+        gp << "set ylabel 'Высота H, м'\n";
+        gp << "set grid\n";
+        gp << "plot '" << csvFile << "' every ::1 using 5:4 with linespoints lw 2 pt 7 ps 1.1 lc rgb '#0055cc' title 'H(V)'\n\n";
+
+        // 2. Высота по времени H(t)
+        gp << "set title 'Набор высоты H(t)'\n";
+        gp << "set xlabel 'Время t, с'\n";
+        gp << "set ylabel 'Высота H, м'\n";
+        gp << "set grid\n";
+        gp << "plot '" << csvFile << "' every ::1 using 3:4 with lines lw 2 lc rgb '#008844' title 'H(t)'\n\n";
+
+        // 3. Угол атаки alpha(t)
+        gp << "set title 'Балансировочный угол атаки alpha(t)'\n";
+        gp << "set xlabel 'Время t, с'\n";
+        gp << "set ylabel 'Угол атаки alpha, град'\n";
+        gp << "set grid\n";
+        gp << "plot '" << csvFile << "' every ::1 using 3:7 with lines lw 2 lc rgb '#cc2200' title 'alpha(t)'\n\n";
+
+        // 4. Расход топлива по дальности Gт(L)
+        gp << "set title 'Расход топлива Gт(L)'\n";
+        gp << "set xlabel 'Дальность L, км'\n";
+        gp << "set ylabel 'Расход топлива Gт, кг'\n";
+        gp << "set grid\n";
+        gp << "plot '" << csvFile << "' every ::1 using 11:10 with lines lw 2 lc rgb '#7722aa' title 'Gт(L)'\n\n";
+
+        gp << "unset multiplot\n";
+        gp.close();
+
+        std::string cmd = "gnuplot " + gpFile;
+        int code = std::system(cmd.c_str());
+        if (code == 0) {
+            std::cout << "График успешно построен: " << pngFile << "\n";
+        }
+        else {
+            std::cout << "Скрипт " << gpFile << " создан (запустите вручную: gnuplot " << gpFile << ")\n";
+        }
+    }
+};
+
+
+
+
+
+// INT MAIN()
+
+int main() {
+#ifdef _WIN32
+    SetConsoleOutputCP(65001);
+    SetConsoleCP(65001);
+#endif
+    setlocale(LC_ALL, "Russian");
+    try {
+        VariantConfig config;
+        AtmosphereModel atmosphere;
+        Yak40Model aircraft(config);
+        BellmanOptimizer optimizer(config, atmosphere, aircraft);
+
+        std::cout << "Расчет оптимальной траектории Як-40 (3 x АИ-25, P = 100% ном.)\n";
+        std::cout << "Маршрут: H = " << config.startAltM << " -> " << config.endAltM << " м, "
+            << "V = " << (config.startVelMs * 3.6) << " -> " << (config.endVelMs * 3.6) << " км/ч\n";
+
+        while (true) {
+            std::cout << "\nВыберите критерий оптимизации:\n";
+            std::cout << "  1 - Минимум времени маневра (lambda = 0)\n";
+            std::cout << "  2 - Минимум расхода топлива (lambda = 1)\n";
+            std::cout << "  3 - Рассчитать оба варианта и сравнить\n";
+            std::cout << "  0 - Выход\n";
+            std::cout << "Ваш выбор: ";
+
+            int choice = -1;
+            if (!(std::cin >> choice)) {
+                std::cin.clear();
+                std::cin.ignore(10000, '\n');
+                std::cout << "Ошибка ввода. Введите число от 0 до 3.\n";
+                continue;
+            }
+
+            if (choice == 0) break;
+
+            if (choice == 1 || choice == 3) {
+                auto pathTime = optimizer.solve(Criterion::MinTime);
+                ReportExporter::printConsoleTable(pathTime, "ОПТИМАЛЬНАЯ ТРАЕКТОРИЯ: МИНИМУМ ВРЕМЕНИ (Як-40)");
+                if (ReportExporter::exportToCsv(pathTime, "yak40_min_time.csv")) {
+                    ReportExporter::generateGnuplotScript("yak40_min_time.csv", "min_time",
+                        "Yak-40: Min Time (H: 300->4000 m, V: 250->650 km/h)");
+                }
+            }
+
+            if (choice == 2 || choice == 3) {
+                auto pathFuel = optimizer.solve(Criterion::MinFuel);
+                ReportExporter::printConsoleTable(pathFuel, "ОПТИМАЛЬНАЯ ТРАЕКТОРИЯ: МИНИМУМ ТОПЛИВА (Як-40)");
+                if (ReportExporter::exportToCsv(pathFuel, "yak40_min_fuel.csv")) {
+                    ReportExporter::generateGnuplotScript("yak40_min_fuel.csv", "min_fuel",
+                        "Yak-40: Min Fuel (H: 300->4000 m, V: 250->650 km/h)");
+                }
+            }
+
+            if (choice < 0 || choice > 3) {
+                std::cout << "Неверный пункт меню.\n";
+            }
+        }
+    }
+    catch (const std::exception& ex) {
+        std::cerr << "Критическая ошибка: " << ex.what() << "\n";
+        return 1;
+    }
+
+    return 0;
+}
+
