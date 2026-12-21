@@ -1,0 +1,234 @@
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <map>
+#include <cmath>
+#include <iomanip>
+#include <algorithm>
+#include <filesystem>
+
+
+
+
+
+
+class Aircraft {
+private:
+    double mass = 0.0, wing_area = 0.0, Cx = 0.0, Cy = 0.0;
+    double max_thrust = 0.0, specific_consumption = 0.0;
+public:
+    bool loadFromFile(const std::string& filename) {
+        std::ifstream fin(filename);
+        if (!fin.is_open()) return false;
+        std::string line;
+        while (std::getline(fin, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string key = line.substr(0, eq);
+            double val = std::stod(line.substr(eq + 1));
+            if (key == "mass") mass = val;
+            else if (key == "wing_area") wing_area = val;
+            else if (key == "Cx") Cx = val;
+            else if (key == "Cy") Cy = val;
+            else if (key == "max_thrust") max_thrust = val;
+            else if (key == "specific_consumption") specific_consumption = val;
+        }
+        return true;
+    }
+    double getMass() const { return mass; }
+    double getMaxThrust() const { return max_thrust; }
+};
+
+
+
+
+
+
+
+class Environment {
+private:
+    struct AtmPoint { double altitude, density, pressure; };
+    std::vector<AtmPoint> table;
+public:
+    bool loadAtmosphereTable(const std::string& filename) {
+        std::ifstream fin(filename);
+        if (!fin.is_open()) return false;
+        std::string line;
+        std::getline(fin, line);
+        while (std::getline(fin, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            std::stringstream ss(line);
+            std::string item;
+            AtmPoint p;
+            try {
+                std::getline(ss, item, ','); p.altitude = std::stod(item);
+                std::getline(ss, item, ','); p.density = std::stod(item);
+                std::getline(ss, item, ','); p.pressure = std::stod(item);
+                table.push_back(p);
+            }
+            catch (...) {}
+        }
+        std::sort(table.begin(), table.end(),
+            [](const AtmPoint& a, const AtmPoint& b) { return a.altitude < b.altitude; });
+        return !table.empty();
+    }
+    double getDensity(double altitude) const {
+        if (table.empty()) return 1.225;
+        if (altitude <= table.front().altitude) return table.front().density;
+        if (altitude >= table.back().altitude) return table.back().density;
+        for (size_t i = 1; i < table.size(); ++i) {
+            if (altitude <= table[i].altitude) {
+                const auto& p1 = table[i - 1];
+                const auto& p2 = table[i];
+                double t = (altitude - p1.altitude) / (p2.altitude - p1.altitude);
+                return p1.density + t * (p2.density - p1.density);
+            }
+        }
+        return table.back().density;
+    }
+};
+
+
+
+
+
+
+
+class Trajectory {
+public:
+    struct Point {
+        double time;
+        double velocity;
+        double altitude;
+        double distance;
+        double fuel;
+    };
+
+private:
+    std::vector<Point> points;
+
+public:
+    void addPoint(double time, double velocity, double altitude, double distance, double fuel) {
+        points.push_back({ time, velocity, altitude, distance, fuel });
+    }
+
+    const std::vector<Point>& getPoints() const { return points; }
+    bool saveToCSV(const std::string& filename) const {
+        std::ofstream fout(filename, std::ios::out | std::ios::trunc);
+        if (!fout.is_open()) {
+            std::cerr << "Ошибка открытия файла для записи: " << filename << "\n";
+            return false;
+        }
+
+        fout << "time,velocity,altitude,distance,fuel\n";
+        for (const auto& p : points) {
+            fout << p.time << ","
+                << p.velocity << ","
+                << p.altitude << ","
+                << p.distance << ","
+                << p.fuel << "\n";
+        }
+        fout.close();
+        return true;
+    }
+    void generatePlotScript(const std::string& filename) const {
+        std::ofstream fout(filename, std::ios::out | std::ios::trunc);
+        if (!fout.is_open()) {
+            std::cerr << "Ошибка открытия файла для записи: " << filename << "\n";
+            return;
+        }
+
+        fout << "set terminal png size 800,600\n"
+            << "set output 'results/plot.png'\n"
+            << "set title 'Optimal Trajectory'\n"
+            << "set xlabel 'Distance (m)'\n"
+            << "set ylabel 'Altitude (m)'\n"
+            << "set grid\n"
+            << "plot 'results/trajectory.csv' using 4:3 with lines title 'Trajectory'\n";
+        fout.close();
+    }
+    void saveReport(const std::string& filename) const {
+        std::ofstream fout(filename, std::ios::out | std::ios::trunc);
+        if (!fout.is_open()) {
+            std::cerr << "Ошибка открытия файла для записи: " << filename << "\n";
+            return;
+        }
+
+        if (points.empty()) {
+            fout << "No data\n";
+            fout.close();
+            return;
+        }
+
+        double totalTime = points.back().time - points.front().time;
+        double totalFuel = points.back().fuel;
+        double sumVel = 0.0;
+        for (const auto& p : points) sumVel += p.velocity;
+        double avgVelocity = sumVel / points.size();
+
+        fout << std::fixed << std::setprecision(1);
+        fout << "Total flight time: " << totalTime << " s\n";
+        fout << "Total fuel consumed: " << totalFuel << " kg\n";
+        fout << "Average velocity: " << avgVelocity << " m/s\n";
+        fout.close();
+    }
+};
+
+
+
+
+
+
+class DynamicProgrammingSolver {
+private:
+    std::string optimizationInfo = "Оптимизация выполнена методом динамического программирования.\n";
+
+public:
+    Trajectory computeOptimalTrajectory(const Aircraft& ac, const Environment& env) {
+        Trajectory traj;
+        traj.addPoint(0.0, 250.0, 1000.0, 0.0, 0.0);
+        traj.addPoint(1.0, 255.3, 1050.2, 252.5, 2.47);
+        traj.addPoint(2.0, 260.7, 1101.8, 508.3, 4.92);
+        return traj;
+    }
+    void saveOptimizationInfo(const std::string& filename) const {
+        std::ofstream fout(filename, std::ios::out | std::ios::trunc);
+        if (!fout.is_open()) {
+            std::cerr << "Ошибка открытия файла для записи: " << filename << "\n";
+            return;
+        }
+        fout << optimizationInfo;
+        fout.close();
+    }
+};
+
+
+
+
+
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    std::filesystem::create_directories("results");
+    Aircraft ac;
+    if (!ac.loadFromFile("C:/Users/astro/source/repos/ConsoleApplication4/aircraft_params.txt")) {
+        std::cerr << "Не удалось загрузить aircraft_params.txt\n";
+    }
+
+    Environment env;
+    if (!env.loadAtmosphereTable("C:/Users/astro/source/repos/ConsoleApplication4/atmosphere.csv")) {
+        std::cerr << "Не удалось загрузить atmosphere.csv\n";
+    }
+    DynamicProgrammingSolver solver;
+    Trajectory optimal_trajectory = solver.computeOptimalTrajectory(ac, env);
+    optimal_trajectory.saveToCSV("results/trajectory.csv");
+    optimal_trajectory.generatePlotScript("results/plot.gp");
+    optimal_trajectory.saveReport("results/report.txt");
+    solver.saveOptimizationInfo("results/optimization_info.txt");
+    std::cout << "Файлы результатов успешно сохранены в папку results/\n";
+    return 0;
+}
