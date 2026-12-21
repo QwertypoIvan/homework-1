@@ -1,0 +1,131 @@
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <cmath>
+#include <algorithm>
+#include <iomanip>
+
+class WaypointSorter {
+private:
+    struct Waypoint {
+        int id;
+        double x, y, z;
+        std::string name;
+        double distance = 0.0;
+    };
+    std::vector<Waypoint> waypoints;
+
+public:
+    bool loadWaypoints(const std::string& filename) {
+        std::ifstream fin(filename, std::ios::in);
+        if (!fin.is_open() || fin.fail()) {
+            std::cerr << "Ошибка открытия файла для чтения: " << filename << "\n";
+            return false;
+        }
+
+        waypoints.clear();
+        std::string line;
+
+        while (std::getline(fin, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            size_t commentPos = line.find("//");
+            if (commentPos != std::string::npos) {
+                line = line.substr(0, commentPos);
+            }
+
+            std::stringstream ss(line);
+            std::string item;
+            Waypoint wp;
+
+            try {
+                std::getline(ss, item, ','); wp.id = std::stoi(item);
+                std::getline(ss, item, ','); wp.x = std::stod(item);
+                std::getline(ss, item, ','); wp.y = std::stod(item);
+                std::getline(ss, item, ','); wp.z = std::stod(item);
+                std::getline(ss, item, ','); wp.name = item;
+
+                waypoints.push_back(wp);
+            }
+            catch (const std::exception& e) {
+                std::cerr << "Ошибка парсинга строки: " << line << "\n";
+            }
+        }
+
+        if (fin.bad()) {
+            std::cerr << "Фатальная ошибка чтения файла!\n";
+            return false;
+        }
+
+        fin.close();
+        return true;
+    }
+    void calculateDistances(double current_x, double current_y, double current_z) {
+        for (auto& wp : waypoints) {
+            double dx = wp.x - current_x;
+            double dy = wp.y - current_y;
+            double dz = wp.z - current_z;
+            wp.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
+    void sortByDistance() {
+        auto compareByDistance = [](const Waypoint& a, const Waypoint& b) {
+            return a.distance < b.distance;
+            };
+        std::sort(waypoints.begin(), waypoints.end(), compareByDistance);
+    }
+    void saveSortedWaypoints(const std::string& filename) {
+        std::ofstream fout(filename, std::ios::out | std::ios::trunc);
+        if (!fout.is_open() || fout.fail()) {
+            std::cerr << "Ошибка открытия файла для записи: " << filename << "\n";
+            return;
+        }
+
+        for (const auto& wp : waypoints) {
+            fout << wp.id << ","
+                << wp.x << ","
+                << wp.y << ","
+                << wp.z << ","
+                << wp.name << ","
+                << std::fixed << std::setprecision(2) << wp.distance << "\n";
+        }
+
+        if (fout.fail()) {
+            std::cerr << "Ошибка записи данных в файл!\n";
+            return;
+        }
+
+        fout.close();
+    }
+    void printSorted() const {
+        std::cout << "Отсортированные точки маршрута:\n";
+        for (const auto& wp : waypoints) {
+            std::cout << std::fixed << std::setprecision(2)
+                << "ID: " << wp.id << ", Name: " << wp.name
+                << ", Pos: (" << wp.x << ", " << wp.y << ", " << wp.z << ")"
+                << ", Distance: " << wp.distance << "\n";
+        }
+    }
+};
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    std::string inPath = "C:/Users/astro/source/repos/ConsoleApplication4/waypoints.txt";
+    std::string outPath = "C:/Users/astro/source/repos/ConsoleApplication4/waypoints_sorted.txt";
+
+    //std::string inPath = "waypoints.txt";
+    //std::string outPath = "waypoints_sorted.txt";
+
+    WaypointSorter sorter;
+
+    if (!sorter.loadWaypoints(inPath)) {
+        return 1;
+    }
+    sorter.calculateDistances(800.0, 600.0, 1800.0);
+    sorter.sortByDistance();
+    sorter.printSorted();
+    sorter.saveSortedWaypoints(outPath);
+    return 0;
+}
