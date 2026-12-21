@@ -1,0 +1,141 @@
+#include <iostream>
+#include <fstream>
+#include <string>
+#include <vector>
+#include <iomanip>
+
+// Структура телеметрических данных
+struct TelemetryData {
+    double time;
+    double altitude;
+    double speed;
+    double heading;
+    double fuel;
+};
+
+class TelemetryLogger {
+private:
+    std::string filename;
+    std::vector<TelemetryData> buffer;
+    size_t maxRecords;
+
+public:
+    // Конструктор
+    TelemetryLogger(const std::string& file = "telemetry_001.bin", size_t maxRec = 5)
+        : filename(file), maxRecords(maxRec) {}
+
+    virtual ~TelemetryLogger() {}
+    bool logData(double time, double altitude, double speed, double heading, double fuel) {
+        TelemetryData data{ time, altitude, speed, heading, fuel };
+        std::ofstream fout(filename, std::ios::out | std::ios::binary | std::ios::app);
+        if (!fout.is_open()) {
+            std::cerr << "Ошибка открытия файла для записи: " << filename << "\n";
+            return false;
+        }
+
+        fout.write(reinterpret_cast<const char*>(&data), sizeof(TelemetryData));
+
+        if (fout.fail()) {
+            std::cerr << "Ошибка записи данных в файл!\n";
+            return false;
+        }
+
+        fout.close();
+        return true;
+    }
+    void rotateFileIfNeeded() {
+        std::ifstream fin(filename, std::ios::in | std::ios::binary | std::ios::ate);
+        if (!fin.is_open()) {
+            return;
+        }
+        std::streampos fileSize = fin.tellg();
+        fin.close();
+
+        size_t recordCount = static_cast<size_t>(fileSize) / sizeof(TelemetryData);
+
+        if (recordCount >= maxRecords) {
+            int index = 1;
+            std::string newFilename;
+
+            do {
+                ++index;
+                std::string num = (index < 10 ? "00" : (index < 100 ? "0" : "")) + std::to_string(index);
+                size_t pos = filename.find("_");
+                if (pos != std::string::npos) {
+                    newFilename = filename.substr(0, pos + 1) + num + ".bin";
+                }
+                else {
+                    newFilename = "telemetry_" + num + ".bin";
+                }
+            } while (std::ifstream(newFilename).good());
+
+            filename = newFilename;
+        }
+    }
+    std::vector<TelemetryData> readLogFile(const std::string& file) {
+        std::vector<TelemetryData> result;
+        std::ifstream fin(file, std::ios::in | std::ios::binary);
+
+        if (!fin.is_open()) {
+            std::cerr << "Ошибка открытия файла для чтения: " << file << "\n";
+            return result;
+        }
+
+        TelemetryData data;
+        while (fin.read(reinterpret_cast<char*>(&data), sizeof(TelemetryData))) {
+            result.push_back(data);
+        }
+        if (!fin.eof() && fin.fail()) {
+            std::cerr << "Ошибка чтения данных из файла: " << file << "\n";
+        }
+
+        fin.close();
+        return result;
+    }
+    void printLogSummary() {
+        auto data = readLogFile(filename);
+
+        std::cout << "=== Сводка телеметрии (" << filename << ") ===\n";
+        std::cout << "Количество записей: " << data.size() << "\n";
+
+        if (data.empty()) return;
+
+        double maxSpeed = data[0].speed;
+        double maxAltitude = data[0].altitude;
+
+        for (const auto& d : data) {
+            if (d.speed > maxSpeed) maxSpeed = d.speed;
+            if (d.altitude > maxAltitude) maxAltitude = d.altitude;
+        }
+
+        std::cout << std::fixed << std::setprecision(1);
+        std::cout << "Максимальная скорость: " << maxSpeed << "\n";
+        std::cout << "Максимальная высота: " << maxAltitude << "\n";
+        std::cout << "\nВсе записи:\n";
+        for (const auto& d : data) {
+            std::cout << "Time: " << d.time
+                << ", Altitude: " << d.altitude
+                << ", Speed: " << d.speed
+                << ", Heading: " << d.heading
+                << ", Fuel: " << d.fuel << "\n";
+        }
+    }
+};
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    TelemetryLogger logger("C:/Users/astro/source/repos/ConsoleApplication4/telemetry_001.bin");
+    logger.rotateFileIfNeeded();
+    logger.logData(0.0, 100.0, 25.0, 45.0, 80.0);
+
+    logger.rotateFileIfNeeded();
+    logger.logData(1.0, 105.0, 27.0, 46.0, 79.5);
+
+    logger.rotateFileIfNeeded();
+    logger.logData(2.0, 110.0, 29.0, 47.0, 79.0);
+
+    // Вывод сводки
+    logger.printLogSummary();
+
+    return 0;
+}
