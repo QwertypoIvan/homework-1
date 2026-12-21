@@ -1,0 +1,156 @@
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <iomanip>
+
+struct ValidationRule {
+    std::string field;
+    double minValue;
+    double maxValue;
+};
+
+class DataValidator {
+private:
+    std::vector<ValidationRule> rules;
+    std::string reportFile;
+
+    bool getRule(const std::string& field, double& minVal, double& maxVal) const {
+        for (const auto& r : rules) {
+            if (r.field == field) {
+                minVal = r.minValue;
+                maxVal = r.maxValue;
+                return true;
+            }
+        }
+        return false;
+    }
+
+public:
+    // Конструктор с параметром пути (по умолчанию "validation_report.txt")
+    DataValidator(const std::string& file = "validation_report.txt") : reportFile(file) {
+        addValidationRule("x", -5000.0, 5000.0);
+        addValidationRule("y", -5000.0, 5000.0);
+        addValidationRule("z", 0.0, 5000.0);
+        addValidationRule("speed", 0.0, 300.0);
+        addValidationRule("acceleration", 0.0, 20.0);
+    }
+
+    virtual ~DataValidator() {}
+
+    void addValidationRule(const std::string& field, double min, double max) {
+        rules.push_back({ field, min, max });
+    }
+
+    bool validateCoordinates(double x, double y, double z) {
+        double minV, maxV;
+        bool ok = true;
+        if (getRule("x", minV, maxV) && (x < minV || x > maxV)) ok = false;
+        if (getRule("y", minV, maxV) && (y < minV || y > maxV)) ok = false;
+        if (getRule("z", minV, maxV) && (z < minV || z > maxV)) ok = false;
+        return ok;
+    }
+
+    bool validateSpeed(double speed) {
+        double minV, maxV;
+        if (getRule("speed", minV, maxV)) return (speed >= minV && speed <= maxV);
+        return true;
+    }
+
+    bool validateAcceleration(double acceleration) {
+        double minV, maxV;
+        if (getRule("acceleration", minV, maxV)) return (acceleration >= minV && acceleration <= maxV);
+        return true;
+    }
+
+    void generateValidationReport() {
+        double x = 5000.5, y = 3000.2, z = 10000.0;
+        double speed = 350.0;
+        double acceleration = 25.0;
+
+        std::ofstream fout(reportFile, std::ios::out | std::ios::trunc);
+        if (!fout.is_open() || fout.fail()) {
+            std::cerr << "Ошибка открытия файла для записи: " << reportFile << "\n";
+            return;
+        }
+
+        fout << "Отчет валидации:\n";
+
+        bool coordOk = validateCoordinates(x, y, z);
+        if (!coordOk) {
+            fout << "Координаты: ОШИБКА - ";
+            double minV, maxV;
+            if (getRule("z", minV, maxV) && (z > maxV || z < minV)) {
+                fout << std::fixed << std::setprecision(1)
+                    << "высота " << z << " превышает максимум " << maxV;
+            }
+            else if (getRule("x", minV, maxV) && (x > maxV || x < minV)) {
+                fout << std::fixed << std::setprecision(1)
+                    << "x=" << x << " вне диапазона [" << minV << ", " << maxV << "]";
+            }
+            else if (getRule("y", minV, maxV) && (y > maxV || y < minV)) {
+                fout << std::fixed << std::setprecision(1)
+                    << "y=" << y << " вне диапазона [" << minV << ", " << maxV << "]";
+            }
+            fout << "\n";
+        }
+        else {
+            fout << "Координаты: OK\n";
+        }
+
+        bool speedOk = validateSpeed(speed);
+        if (!speedOk) {
+            double minV, maxV;
+            getRule("speed", minV, maxV);
+            fout << std::fixed << std::setprecision(1)
+                << "Скорость: ОШИБКА - скорость " << speed
+                << " превышает максимум " << maxV << "\n";
+        }
+        else {
+            fout << "Скорость: OK\n";
+        }
+
+        bool accOk = validateAcceleration(acceleration);
+        if (!accOk) {
+            double minV, maxV;
+            getRule("acceleration", minV, maxV);
+            fout << std::fixed << std::setprecision(1)
+                << "Ускорение: ОШИБКА - ускорение " << acceleration
+                << " превышает максимум " << maxV << "\n";
+        }
+        else {
+            fout << "Ускорение: OK\n";
+        }
+
+        double score = getValidationScore();
+        fout << "Общий результат: " << std::fixed << std::setprecision(0)
+            << score << "% данных валидны\n";
+
+        fout.close();
+    }
+
+    double getValidationScore() {
+        double x = 5000.5, y = 3000.2, z = 10000.0;
+        double speed = 350.0;
+        double acceleration = 25.0;
+        int total = 3;
+        int valid = 0;
+        if (validateCoordinates(x, y, z)) valid++;
+        if (validateSpeed(speed)) valid++;
+        if (validateAcceleration(acceleration)) valid++;
+        return (static_cast<double>(valid) / total) * 100.0;
+    }
+};
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    DataValidator validator("C:/Users/astro/source/repos/ConsoleApplication4/validation_report.txt");
+    validator.generateValidationReport();
+
+    std::cout << "Отчёт валидации сохранён в validation_report.txt\n";
+    std::cout << "Итоговый процент валидности: "
+        << static_cast<int>(validator.getValidationScore()) << "%\n";
+
+    return 0;
+}
