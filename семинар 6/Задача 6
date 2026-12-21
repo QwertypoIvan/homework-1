@@ -1,0 +1,170 @@
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <iomanip>
+
+class TelemetryFilter {
+private:
+    std::vector<std::vector<std::string>> data;
+
+public:
+    virtual ~TelemetryFilter() {}
+    bool loadFromCSV(const std::string& filename) {
+        std::ifstream fin(filename, std::ios::in);
+        if (!fin.is_open() || fin.fail()) {
+            std::cerr << "Ошибка открытия файла для чтения: " << filename << "\n";
+            return false;
+        }
+
+        data.clear();
+        std::string line;
+        if (std::getline(fin, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            std::stringstream ss(line);
+            std::string cell;
+            std::vector<std::string> header;
+            while (std::getline(ss, cell, ',')) {
+                header.push_back(cell);
+            }
+            data.push_back(header);
+        }
+        while (std::getline(fin, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+
+            size_t commentPos = line.find("//");
+            if (commentPos != std::string::npos) {
+                line = line.substr(0, commentPos);
+            }
+
+            while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) {
+                line.pop_back();
+            }
+            if (line.empty()) continue;
+
+            std::stringstream ss(line);
+            std::string cell;
+            std::vector<std::string> row;
+            while (std::getline(ss, cell, ',')) {
+                row.push_back(cell);
+            }
+            data.push_back(row);
+        }
+
+        if (fin.bad()) {
+            std::cerr << "Фатальная ошибка чтения файла!\n";
+            return false;
+        }
+
+        fin.close();
+        return true;
+    }
+
+    void filterData() {
+        auto isValidAltitude = [](double alt) { return alt >= 0 && alt <= 20000; };
+        auto isValidSpeed = [](double speed) { return speed >= 0 && speed <= 500; };
+
+        std::vector<std::vector<std::string>> filtered;
+        if (data.empty()) return;
+
+        // Заголовок оставляем всегда
+        filtered.push_back(data[0]);
+
+        for (size_t i = 1; i < data.size(); ++i) {
+            const auto& row = data[i];
+            if (row.size() < 5) continue; // на случай битой строки
+
+            try {
+                double altitude = std::stod(row[1]);
+                double speed = std::stod(row[2]);
+
+                if (isValidAltitude(altitude) && isValidSpeed(speed)) {
+                    filtered.push_back(row);
+                }
+            }
+            catch (const std::exception& e) {
+                std::cerr << "Пропущена некорректная строка #" << i << "\n";
+            }
+        }
+
+        data = std::move(filtered);
+    }
+    bool saveToCSV(const std::string& filename) {
+        std::ofstream fout(filename, std::ios::out | std::ios::trunc);
+        if (!fout.is_open() || fout.fail()) {
+            std::cerr << "Ошибка открытия файла для записи: " << filename << "\n";
+            return false;
+        }
+
+        for (size_t i = 0; i < data.size(); ++i) {
+            const auto& row = data[i];
+            for (size_t j = 0; j < row.size(); ++j) {
+                fout << row[j];
+                if (j + 1 < row.size()) fout << ",";
+            }
+            fout << "\n";
+        }
+
+        if (fout.fail()) {
+            std::cerr << "Ошибка записи данных в файл!\n";
+            return false;
+        }
+
+        fout.close();
+        return true;
+    }
+    void printFilteredStats() {
+        if (data.empty()) {
+            std::cout << "Нет данных.\n";
+            return;
+        }
+
+        size_t totalRows = data.size() - 1; // без заголовка
+        double minAlt = 1e18, maxAlt = -1e18;
+        double minSpeed = 1e18, maxSpeed = -1e18;
+
+        for (size_t i = 1; i < data.size(); ++i) {
+            double alt = std::stod(data[i][1]);
+            double spd = std::stod(data[i][2]);
+
+            if (alt < minAlt) minAlt = alt;
+            if (alt > maxAlt) maxAlt = alt;
+            if (spd < minSpeed) minSpeed = spd;
+            if (spd > maxSpeed) maxSpeed = spd;
+        }
+
+        std::cout << "=== Статистика отфильтрованных данных ===\n";
+        std::cout << "Количество валидных записей: " << totalRows << "\n";
+        if (totalRows > 0) {
+            std::cout << std::fixed << std::setprecision(1);
+            std::cout << "Высота: min=" << minAlt << ", max=" << maxAlt << "\n";
+            std::cout << "Скорость: min=" << minSpeed << ", max=" << maxSpeed << "\n";
+        }
+    }
+};
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    std::string inPath = "C:/Users/astro/source/repos/ConsoleApplication4/telemetry.csv";
+    std::string outPath = "C:/Users/astro/source/repos/ConsoleApplication4/telemetry_filtered.csv";
+
+    //std::string inPath = "telemetry.csv";
+    //std::string outPath = "telemetry_filtered.csv";
+
+    TelemetryFilter filter;
+
+    if (!filter.loadFromCSV(inPath)) {
+        return 1;
+    }
+
+    filter.filterData();
+    filter.printFilteredStats();
+
+    if (filter.saveToCSV(outPath)) {
+        std::cout << "Отфильтрованные данные сохранены в " << outPath << "\n";
+    }
+
+    return 0;
+}
