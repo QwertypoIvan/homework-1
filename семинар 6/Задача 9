@@ -1,0 +1,216 @@
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <map>
+#include <iomanip>
+#include <algorithm>
+
+class Aircraft {
+private:
+    double mass = 0.0;
+    double wing_area = 0.0;
+    double Cx = 0.0;
+    double Cy = 0.0;
+    double max_thrust = 0.0;
+    double specific_consumption = 0.0;
+
+public:
+    bool loadFromFile(const std::string& filename) {
+        std::ifstream fin(filename, std::ios::in);
+        if (!fin.is_open() || fin.fail()) {
+            std::cerr << "Ошибка открытия файла: " << filename << "\n";
+            return false;
+        }
+
+        std::map<std::string, double> params;
+        std::string line;
+
+        while (std::getline(fin, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+
+            size_t eqPos = line.find('=');
+            if (eqPos == std::string::npos) continue;
+
+            std::string key = line.substr(0, eqPos);
+            std::string valStr = line.substr(eqPos + 1);
+            key.erase(0, key.find_first_not_of(" \t"));
+            key.erase(key.find_last_not_of(" \t") + 1);
+            valStr.erase(0, valStr.find_first_not_of(" \t"));
+            valStr.erase(valStr.find_last_not_of(" \t") + 1);
+
+            try {
+                params[key] = std::stod(valStr);
+            }
+            catch (const std::exception& e) {
+                std::cerr << "Ошибка парсинга значения для ключа: " << key << "\n";
+                return false;
+            }
+        }
+
+        if (fin.bad()) {
+            std::cerr << "Фатальная ошибка чтения файла!\n";
+            return false;
+        }
+        fin.close();
+        auto getParam = [&](const std::string& key, double& dest) -> bool {
+            auto it = params.find(key);
+            if (it == params.end()) {
+                std::cerr << "Отсутствует параметр: " << key << "\n";
+                return false;
+            }
+            dest = it->second;
+            return true;
+            };
+
+        if (!getParam("mass", mass)) return false;
+        if (!getParam("wing_area", wing_area)) return false;
+        if (!getParam("Cx", Cx)) return false;
+        if (!getParam("Cy", Cy)) return false;
+        if (!getParam("max_thrust", max_thrust)) return false;
+        if (!getParam("specific_consumption", specific_consumption)) return false;
+
+        return true;
+    }
+    double getMass() const { return mass; }
+    double getWingArea() const { return wing_area; }
+    double getCx() const { return Cx; }
+    double getCy() const { return Cy; }
+    double getMaxThrust() const { return max_thrust; }
+    double getSpecificConsumption() const { return specific_consumption; }
+
+    void printParams() const {
+        std::cout << "=== Параметры ЛА ===\n";
+        std::cout << "mass = " << mass << "\n";
+        std::cout << "wing_area = " << wing_area << "\n";
+        std::cout << "Cx = " << Cx << "\n";
+        std::cout << "Cy = " << Cy << "\n";
+        std::cout << "max_thrust = " << max_thrust << "\n";
+        std::cout << "specific_consumption = " << specific_consumption << "\n";
+    }
+};
+
+
+
+
+
+
+class Environment {
+private:
+    struct AtmPoint {
+        double altitude;
+        double density;
+        double pressure;
+    };
+    std::vector<AtmPoint> table;
+
+public:
+    bool loadAtmosphereTable(const std::string& filename) {
+        std::ifstream fin(filename, std::ios::in);
+        if (!fin.is_open() || fin.fail()) {
+            std::cerr << "Ошибка открытия файла: " << filename << "\n";
+            return false;
+        }
+
+        table.clear();
+        std::string line;
+        if (std::getline(fin, line)) {
+            // ничего
+        }
+
+        while (std::getline(fin, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+
+            std::stringstream ss(line);
+            std::string item;
+            try {
+                AtmPoint p;
+                std::getline(ss, item, ','); p.altitude = std::stod(item);
+                std::getline(ss, item, ','); p.density = std::stod(item);
+                std::getline(ss, item, ','); p.pressure = std::stod(item);
+                table.push_back(p);
+            }
+            catch (const std::exception& e) {
+                std::cerr << "Ошибка парсинга строки: " << line << "\n";
+            }
+        }
+
+        if (fin.bad()) {
+            std::cerr << "Фатальная ошибка чтения файла!\n";
+            return false;
+        }
+        fin.close();
+        std::sort(table.begin(), table.end(),
+            [](const AtmPoint& a, const AtmPoint& b) {
+                return a.altitude < b.altitude;
+            });
+
+        return !table.empty();
+    }
+    double getDensity(double altitude) const {
+        if (table.empty()) return 0.0;
+        if (altitude <= table.front().altitude) return table.front().density;
+        if (altitude >= table.back().altitude) return table.back().density;
+        for (size_t i = 1; i < table.size(); ++i) {
+            if (altitude <= table[i].altitude) {
+                const auto& p1 = table[i - 1];
+                const auto& p2 = table[i];
+
+                double t = (altitude - p1.altitude) / (p2.altitude - p1.altitude);
+                return p1.density + t * (p2.density - p1.density);
+            }
+        }
+        return table.back().density;
+    }
+    double getPressure(double altitude) const {
+        if (table.empty()) return 0.0;
+
+        if (altitude <= table.front().altitude) return table.front().pressure;
+        if (altitude >= table.back().altitude) return table.back().pressure;
+
+        for (size_t i = 1; i < table.size(); ++i) {
+            if (altitude <= table[i].altitude) {
+                const auto& p1 = table[i - 1];
+                const auto& p2 = table[i];
+
+                double t = (altitude - p1.altitude) / (p2.altitude - p1.altitude);
+                return p1.pressure + t * (p2.pressure - p1.pressure);
+            }
+        }
+        return table.back().pressure;
+    }
+};
+
+
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    std::string airPath = "C:/Users/astro/source/repos/ConsoleApplication4/aircraft_params.txt";
+    std::string atmPath = "C:/Users/astro/source/repos/ConsoleApplication4/atmosphere.csv";
+
+    Aircraft aircraft;
+    if (aircraft.loadFromFile(airPath)) {
+        aircraft.printParams();
+    }
+    else {
+        std::cerr << "Не удалось загрузить параметры ЛА.\n";
+    }
+
+    Environment env;
+    if (env.loadAtmosphereTable(atmPath)) {
+        double testAlt = 1500.0;
+        std::cout << "\n=== Атмосфера на высоте " << testAlt << " м ===\n";
+        std::cout << std::fixed << std::setprecision(4);
+        std::cout << "Плотность: " << env.getDensity(testAlt) << "\n";
+        std::cout << "Давление:  " << env.getPressure(testAlt) << "\n";
+        std::cout << "Плотность на 1000 м: " << env.getDensity(1000.0) << "\n";
+    }
+    else {
+        std::cerr << "Не удалось загрузить таблицу атмосферы.\n";
+    }
+
+    return 0;
+}
