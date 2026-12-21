@@ -1,0 +1,133 @@
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <iomanip>
+#include <algorithm>
+
+
+struct Target {
+    int id;
+    std::string name;
+    double x, y, z;
+    double priority;
+    double distance;
+};
+
+class TargetManager {
+private:
+    std::vector<Target> targets;
+    std::string filename;
+
+public:
+    TargetManager(const std::string& file = "targets.txt") : filename(file) {}
+    virtual ~TargetManager() {}
+    void addTarget(int id, const std::string& name, double x, double y, double z,
+        double priority, double distance) {
+        targets.push_back({ id, name, x, y, z, priority, distance });
+    }
+    bool removeTarget(int target_id) {
+        auto it = std::remove_if(targets.begin(), targets.end(),
+            [target_id](const Target& t) {
+                return t.id == target_id;
+            });
+        if (it != targets.end()) {
+            targets.erase(it, targets.end());
+            return true;
+        }
+        return false;
+    }
+    void saveTargetsToFile() {
+        std::ofstream fout(filename, std::ios::out | std::ios::trunc);
+        if (!fout.is_open()) {
+            std::cerr << "Ошибка открытия файла для записи: " << filename << "\n";
+            return;
+        }
+
+        for (const auto& t : targets) {
+            fout << t.id << ","
+                << t.name << ","
+                << t.x << ","
+                << t.y << ","
+                << t.z << ","
+                << t.priority << ","
+                << t.distance << "\n";
+        }
+        fout.close();
+    }
+    void loadTargetsFromFile() {
+        std::ifstream fin(filename, std::ios::in);
+        if (!fin.is_open()) {
+            std::cerr << "Ошибка открытия файла для чтения: " << filename << "\n";
+            return;
+        }
+
+        targets.clear();
+        std::string line;
+        while (std::getline(fin, line)) {
+            if (line.empty()) continue;
+
+            std::stringstream ss(line);
+            std::string item;
+            Target t;
+
+            try {
+                std::getline(ss, item, ','); t.id = std::stoi(item);
+                std::getline(ss, item, ','); t.name = item;
+                std::getline(ss, item, ','); t.x = std::stod(item);
+                std::getline(ss, item, ','); t.y = std::stod(item);
+                std::getline(ss, item, ','); t.z = std::stod(item);
+                std::getline(ss, item, ','); t.priority = std::stod(item);
+                std::getline(ss, item, ','); t.distance = std::stod(item);
+
+                targets.push_back(t);
+            }
+            catch (const std::exception& e) {
+                std::cerr << "Ошибка парсинга строки: " << line << "\n";
+            }
+        }
+
+        if (fin.bad()) {
+            std::cerr << "Фатальная ошибка чтения файла!\n";
+        }
+        fin.close();
+    }
+    std::vector<Target> getHighPriorityTargets(double min_priority) {
+        std::vector<Target> result;
+        for (const auto& t : targets) {
+            if (t.priority >= min_priority) {
+                result.push_back(t);
+            }
+        }
+        return result;
+    }
+    void sortByDistance() {
+        std::sort(targets.begin(), targets.end(),
+            [](const Target& a, const Target& b) {
+                return a.distance < b.distance;
+            });
+    }
+    void printTargets() const {
+        std::cout << "Цели в системе:\n";
+        for (const auto& t : targets) {
+            std::cout << "ID: " << t.id << ", "
+                << "Name: " << t.name << ", "
+                << "Position: (" << std::fixed << std::setprecision(1)
+                << t.x << ", " << t.y << ", " << t.z << "), "
+                << "Priority: " << std::setprecision(1) << t.priority << ", "
+                << "Distance: " << std::setprecision(1) << t.distance << "\n";
+        }
+    }
+};
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    TargetManager manager("C:/Users/astro/source/repos/ConsoleApplication4/targets.txt");
+    manager.loadTargetsFromFile();
+    manager.addTarget(4, "Name4", 200.0, 100.0, 20.0, 0.7, 1800.0);
+    manager.printTargets();
+    manager.saveTargetsToFile();
+
+    return 0;
+}
