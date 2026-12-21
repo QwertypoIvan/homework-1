@@ -4,7 +4,6 @@
 #include <vector>
 #include <iomanip>
 
-// Структура телеметрических данных
 struct TelemetryData {
     double time;
     double altitude;
