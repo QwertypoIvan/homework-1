@@ -1,0 +1,163 @@
+#include <iostream>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+#include <cmath>
+#include <iomanip>
+
+struct Waypoint {
+    int id;
+    double x, y, z;
+    double speed;
+    std::string desc;
+};
+
+class WaypointManager {
+private:
+    std::vector<Waypoint> waypoints;
+    std::string filename;
+    size_t currentIndex = 0;
+
+public:
+    WaypointManager(const std::string& file = "waypoints.txt") : filename(file) {}
+    virtual ~WaypointManager() {}
+    void addWaypoint(int id, double x, double y, double z,
+        double speed, const std::string& desc) {
+        waypoints.push_back({ id, x, y, z, speed, desc });
+    }
+    bool saveRoute() {
+        std::ofstream fout(filename, std::ios::out | std::ios::trunc);
+        if (!fout.is_open() || fout.fail()) {
+            std::cerr << "Ошибка открытия файла для записи: " << filename << "\n";
+            return false;
+        }
+
+        for (const auto& wp : waypoints) {
+            fout << wp.id << ","
+                << wp.x << ","
+                << wp.y << ","
+                << wp.z << ","
+                << wp.speed << ","
+                << wp.desc << "\n";
+        }
+
+        if (fout.fail()) {
+            std::cerr << "Ошибка записи данных в файл!\n";
+            return false;
+        }
+
+        fout.close();
+        return true;
+    }
+    bool loadRoute() {
+        std::ifstream fin(filename, std::ios::in);
+        if (!fin.is_open() || fin.fail()) {
+            std::cerr << "Ошибка открытия файла для чтения: " << filename << "\n";
+            return false;
+        }
+
+        waypoints.clear();
+        std::string line;
+
+        while (std::getline(fin, line)) {
+            if (line.empty()) continue;
+
+            std::stringstream ss(line);
+            std::string item;
+            Waypoint wp;
+
+            try {
+                std::getline(ss, item, ','); wp.id = std::stoi(item);
+                std::getline(ss, item, ','); wp.x = std::stod(item);
+                std::getline(ss, item, ','); wp.y = std::stod(item);
+                std::getline(ss, item, ','); wp.z = std::stod(item);
+                std::getline(ss, item, ','); wp.speed = std::stod(item);
+                std::getline(ss, item, ','); wp.desc = item;
+
+                waypoints.push_back(wp);
+            }
+            catch (const std::exception& e) {
+                std::cerr << "Ошибка парсинга строки: " << line << "\n";
+                return false;
+            }
+        }
+
+        if (fin.bad()) {
+            std::cerr << "Фатальная ошибка чтения файла!\n";
+            return false;
+        }
+
+        fin.close();
+        currentIndex = 0;
+        return true;
+    }
+    double calculateTotalDistance() {
+        if (waypoints.size() < 2) return 0.0;
+
+        double total = 0.0;
+        for (size_t i = 1; i < waypoints.size(); ++i) {
+            double dx = waypoints[i].x - waypoints[i - 1].x;
+            double dy = waypoints[i].y - waypoints[i - 1].y;
+            double dz = waypoints[i].z - waypoints[i - 1].z;
+            total += std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        return total;
+    }
+    Waypoint getNextWaypoint() {
+        if (waypoints.empty()) {
+            return Waypoint{};
+        }
+        if (currentIndex < waypoints.size()) {
+            Waypoint next = waypoints[currentIndex];
+            if (currentIndex + 1 < waypoints.size()) {
+                currentIndex++;
+            }
+            return next;
+        }
+        return waypoints.back();
+    }
+    bool checkWaypointReached(double x, double y, double z) {
+        if (waypoints.empty() || currentIndex >= waypoints.size()) {
+            return false;
+        }
+
+        const auto& cur = waypoints[currentIndex];
+        const double eps = 1e-6; // Точность сравнения
+
+        return (std::abs(cur.x - x) < eps &&
+            std::abs(cur.y - y) < eps &&
+            std::abs(cur.z - z) < eps);
+    }
+
+    void printRouteInfo() {
+        std::cout << "Маршрут загружен: " << waypoints.size() << " точек\n";
+        std::cout << std::fixed << std::setprecision(1);
+        std::cout << "Общее расстояние: " << calculateTotalDistance() << " метров\n";
+
+        if (!waypoints.empty()) {
+            const auto& cur = waypoints[currentIndex];
+            std::cout << "Текущая точка: " << cur.desc
+                << " (" << cur.x << ", " << cur.y << ", " << cur.z << ")\n";
+        }
+
+        if (currentIndex + 1 < waypoints.size()) {
+            const auto& next = waypoints[currentIndex + 1];
+            std::cout << "Следующая точка: " << next.desc
+                << " (" << next.x << ", " << next.y << ", " << next.z << ")\n";
+        }
+    }
+};
+
+int main() {
+    setlocale(LC_ALL, "Russian");
+    WaypointManager manager("C:/Users/astro/source/repos/ConsoleApplication4/waypoints.txt");
+    if (manager.loadRoute()) {
+        manager.printRouteInfo();
+    }
+    if (manager.checkWaypointReached(0.0, 0.0, 100.0)) {
+        std::cout << "Точка Start достигнута!\n";
+    }
+
+    return 0;
+}
